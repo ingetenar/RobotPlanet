@@ -1,19 +1,23 @@
 ﻿<Window x:Class="RobotPlanet.WPF.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Robot Planet Vol.3"
+        Title="Robot Planet Vol.4"
         Height="900"
         Width="1250"
         MinHeight="720"
         MinWidth="1050"
         WindowStartupLocation="CenterScreen">
 
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+    </Window.Resources>
+
     <ScrollViewer VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled">
 
         <StackPanel Margin="20">
 
-            <Grid Height="760">
+            <Grid Height="860">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="340"/>
                     <ColumnDefinition Width="20"/>
@@ -62,6 +66,37 @@
                                   SelectedItem="{Binding SelectedRepositoryName,
                                                         Mode=TwoWay,
                                                         UpdateSourceTrigger=PropertyChanged}"/>
+
+                        <TextBlock Text="Rühm"
+                                   Margin="0,10,0,5"/>
+
+                        <ComboBox Height="32"
+                                  ItemsSource="{Binding Groups}"
+                                  DisplayMemberPath="Name"
+                                  SelectedItem="{Binding SelectedNewRobotGroup,
+                                                        Mode=TwoWay,
+                                                        UpdateSourceTrigger=PropertyChanged}"/>
+
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+
+                            <TextBox Grid.Column="0"
+                                     Height="30"
+                                     Padding="5"
+                                     ToolTip="Uue rühma nimi"
+                                     Text="{Binding NewGroupName,
+                                                    Mode=TwoWay,
+                                                    UpdateSourceTrigger=PropertyChanged}"/>
+
+                            <Button Grid.Column="1"
+                                    Content="Lisa rühm"
+                                    Padding="10,0"
+                                    Margin="6,0,0,0"
+                                    Command="{Binding AddGroupCommand}"/>
+                        </Grid>
                     </StackPanel>
 
                     <StackPanel Grid.Row="3"
@@ -117,6 +152,12 @@
                                                                 Mode=OneWay}"/>
 
                                         <TextBlock Text="/100"/>
+
+                                        <TextBlock Text="  ·  "
+                                                   Foreground="Gray"/>
+
+                                        <TextBlock Text="{Binding Group.Name}"
+                                                   Foreground="Gray"/>
                                     </StackPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
@@ -177,6 +218,31 @@
                                                     Mode=OneWay}"
                                        HorizontalAlignment="Center"
                                        Margin="0,5,0,0"/>
+
+                            <TextBlock Text="Muuda rühma"
+                                       FontWeight="SemiBold"
+                                       Margin="0,10,0,5"/>
+
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+
+                                <ComboBox Grid.Column="0"
+                                          Height="30"
+                                          ItemsSource="{Binding Groups}"
+                                          DisplayMemberPath="Name"
+                                          SelectedItem="{Binding SelectedTargetGroup,
+                                                                Mode=TwoWay,
+                                                                UpdateSourceTrigger=PropertyChanged}"/>
+
+                                <Button Grid.Column="1"
+                                        Content="Vii rühma"
+                                        Padding="12,0"
+                                        Margin="6,0,0,0"
+                                        Command="{Binding ChangeGroupCommand}"/>
+                            </Grid>
                         </StackPanel>
                     </Border>
 
@@ -244,6 +310,65 @@
                     </ListBox>
                 </Grid>
             </Grid>
+
+            <GroupBox Header="Robot Planet Vol.4 – Maailma salvestamine (JSON / XML / LocalDB)"
+                      Margin="0,25,0,0"
+                      Padding="15">
+
+                <StackPanel>
+                    <TextBlock Text="{Binding DefaultStorageText}"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,10"/>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="300"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0"
+                                   Text="Salvestusviis:"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0"/>
+
+                        <ComboBox Grid.Column="1"
+                                  Height="34"
+                                  ItemsSource="{Binding StorageOptions}"
+                                  DisplayMemberPath="DisplayName"
+                                  SelectedItem="{Binding SelectedStorageOption,
+                                                        Mode=TwoWay,
+                                                        UpdateSourceTrigger=PropertyChanged}"/>
+
+                        <Button Grid.Column="2"
+                                Content="Salvesta maailm"
+                                Width="150"
+                                Height="38"
+                                Margin="10,0,0,0"
+                                Command="{Binding SaveWorldCommand}"/>
+
+                        <Button Grid.Column="3"
+                                Content="Laadi maailm"
+                                Width="150"
+                                Height="38"
+                                Margin="10,0,0,0"
+                                Command="{Binding LoadWorldCommand}"/>
+
+                        <ProgressBar Grid.Column="4"
+                                     Height="10"
+                                     Margin="15,0,0,0"
+                                     IsIndeterminate="True"
+                                     Visibility="{Binding IsBusy,
+                                                          Converter={StaticResource BoolToVisibility}}"/>
+                    </Grid>
+
+                    <TextBlock Text="{Binding StorageStatus}"
+                               TextWrapping="Wrap"
+                               Margin="0,10,0,0"/>
+                </StackPanel>
+            </GroupBox>
 
             <GroupBox Header="Robot Planet Vol.3 – CPU Simulation"
                       Margin="0,25,0,20"

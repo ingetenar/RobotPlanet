@@ -12,6 +12,7 @@ Lahendus koosneb kahest projektist:
 
 - `RobotPlanet.Core` – klassid, liidesed, valideerimine ja robotite tegevused.
 - `RobotPlanet.WPF` – kasutajaliides, robotite nimekiri, tegevusnupud ja logi.
+- `Database` – LocalDB andmebaasi loomise skript (Vol.4).
 
 WPF-projekt kasutab Core-projekti. Core-projekt ei sõltu WPF-projektist.
 
@@ -291,6 +292,103 @@ Pärast pull request'i avamist kontrollitakse:
 - rakenduse käivitamist.
 
 Kaasüliõpilase nimi ja pull request'i link lisatakse pärast koostööülesande lõpetamist.
+
+## Vol.4 – maailma salvestamine (JSON, XML, LocalDB)
+
+Vol.4 jätkab sama maailma, MVVM-i ja `Repository<T>` lahendust. Maailma olekut saab salvestada JSON- ja XML-faili ning LocalDB andmebaasi ja hiljem täpselt samal kujul taastada.
+
+### Mida salvestatakse
+
+Igal robotil on nüüd püsiv `Id` (`Guid`) ja rühm (`RobotGroup`). Salvestatakse:
+
+- roboti ID, tüüp (`CleanerBot`, `MedicBot` jne), nimi;
+- muutuv olek – energia;
+- rühmakuuluvus (`GroupId`) ning kõik maailma rühmad.
+
+Aknaid, käske ega sündmuste tellimusi ei salvestata. Selleks on eraldi DTO-d kaustas `RobotPlanet/Storage`:
+
+```text
+WorldDto  → Version, SavedAtUtc, Groups, Robots
+GroupDto  → Id, Name
+RobotDto  → Id, Type, Name, Energy, GroupId
+```
+
+### Uued klassid
+
+| Klass | Ülesanne |
+|---|---|
+| `RobotGroup` | Rühm (meeskond), kuhu robot kuulub. |
+| `RobotFactory` | Loob tüübi nime järgi õige robotiklassi. |
+| `RobotWorld` | Hoiab kõiki `Repository<T>` hoidlaid ja rühmi; laadimisel vahetatakse terve maailm korraga. |
+| `IWorldStorage` | Ühine leping: `SaveAsync(WorldDto, path, token)` ja `LoadAsync(path, token)`. |
+| `JsonWorldStorage` | JSON-teostus (`System.Text.Json`). |
+| `XmlWorldStorage` | XML-teostus (`XmlSerializer`). |
+| `SqlWorldStorage` | LocalDB/ADO.NET teostus (`Microsoft.Data.SqlClient`). |
+| `WorldMapper` | Teisendab `RobotWorld` ↔ `WorldDto` ja kontrollib andmed enne taastamist. |
+| `IFileDialogService` | WPF-teenus failitee valimiseks ja veateate näitamiseks. |
+
+### Laadimine ja taastamine
+
+1. Valitud `IWorldStorage` loeb `WorldDto`.
+2. `WorldMapper.FromDto` kontrollib andmed: versioon, unikaalsed ID-d, tuntud tüübid, nimed, energia 0–100, olemasolevad rühmad.
+3. DTO-de põhjal luuakse **uus** `RobotWorld`: õiged robotitüübid, nende `Repository<T>` hoidlad ja reaktsioonide seosed (`Repository<T>.Restore` tellib sündmused uuesti).
+4. Alles pärast edukat lugemist ja kontrolli asendab ViewModel senise maailma ning värskendab UI kogumid.
+
+Vigase või sobimatu faili korral kuvatakse arusaadav teade (`MessageBox` + logi) ja senine maailm jääb muutmata. Salvestamisel kirjutatakse esmalt ajutisse faili, nii et katkenud salvestamine ei riku olemasolevat faili.
+
+### DI ja salvestusteostuse valik
+
+`App.xaml.cs` registreerib `Microsoft.Extensions.DependencyInjection` abil kõik kolm teostust. Vaikimisi teostus valitakse käivitamisel failist `RobotPlanet.WPF/appsettings.json`:
+
+```json
+"Storage": { "Default": "JSON" }
+```
+
+Võimalikud väärtused: `JSON`, `XML`, `LocalDB`. `MainViewModel` saab `IWorldStorage` sõltuvuse konstruktorist; aknas on näha rida „DI kaudu valitud vaikimisi teostus: …”. Salvestusviisi saab demo jaoks muuta ka aknas oleva valikuga.
+
+### LocalDB andmebaas
+
+Tabelid:
+
+```text
+WorldInfo   (Id = 1, Version, SavedAtUtc)
+RobotGroups (Id PK, Name UNIQUE)
+Robots      (Id PK, RobotType, Name, Energy CHECK 0..100,
+             GroupId FK → RobotGroups.Id)
+```
+
+Kõik SQL-käsud kasutavad parameetreid. Salvestamine (vanade ridade kustutamine ja uute lisamine) toimub ühe tehinguna: vea korral tehakse `Rollback`.
+
+#### Käivitusjuhend
+
+1. **Eeldus:** SQL Server Express LocalDB. See paigaldub koos Visual Studio töökoormusega „.NET desktop development” / „Data storage and processing”. Kontroll käsureal:
+   ```text
+   sqllocaldb info
+   sqllocaldb start MSSQLLocalDB
+   ```
+2. **Ühendus:** `RobotPlanet.WPF/appsettings.json`
+   ```json
+   "ConnectionStrings": {
+     "RobotPlanetDb": "Server=(localdb)\\MSSQLLocalDB;Database=RobotPlanetDb;Trusted_Connection=True;TrustServerCertificate=True"
+   }
+   ```
+3. **Andmebaas ja tabelid:** rakendus loob need ise esimesel LocalDB salvestamisel. Käsitsi loomiseks on skript `Database/CreateDatabase.sql`:
+   ```text
+   sqlcmd -S "(localdb)\MSSQLLocalDB" -i Database\CreateDatabase.sql
+   ```
+4. Käivita rakendus, vali „LocalDB” ja vajuta „Salvesta maailm”.
+
+### Demonstratsiooni käik
+
+1. Lisa robot, muuda tema olekut (tegevus/laadimine) ja vii ta teise rühma.
+2. Salvesta JSON-faili ja XML-faili (failid vaikimisi kaustas `Dokumendid\RobotPlanet`).
+3. Sulge rakendus, käivita uuesti ja laadi kumbki fail: ID-d, tüübid, energia ja rühmad taastuvad.
+4. Käivita taastatud maailmas `CrazyAction`: sama tüübi robotid reageerivad ja logi ning UI uuenevad.
+5. Proovi laadida vigast faili (nt JSON-fail XML-valikuga või suvaline tekstifail): kuvatakse veateade ja senine maailm jääb alles.
+6. Vali „LocalDB”, salvesta, taaskäivita ja laadi – sama seis taastub.
+7. Muuda `appsettings.json` failis `Storage:Default` väärtust ja näita, et käivitamisel valitakse teine teostus.
+
+Vol.4 lahenduse koostamisel kasutati abivahendina Claude'i (Anthropic); kood vaadati üle ja kontrolliti käsitsi.
 
 ## AI kasutamine
 
