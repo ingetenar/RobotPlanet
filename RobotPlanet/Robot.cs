@@ -8,8 +8,26 @@ namespace RobotPlanet.Core
     public abstract class Robot : INotifyPropertyChanged
     {
         private int energy;
+        private RobotGroup group;
+
+        public Guid Id { get; }
 
         public string Name { get; }
+
+        public RobotGroup Group
+        {
+            get => group;
+            private set
+            {
+                if (ReferenceEquals(group, value))
+                {
+                    return;
+                }
+
+                group = value;
+                OnPropertyChanged();
+            }
+        }
 
         public int Energy
         {
@@ -29,7 +47,24 @@ namespace RobotPlanet.Core
         public List<string> Log { get; } = new();
 
         protected Robot(string name, int energy)
+            : this(Guid.NewGuid(), name, energy, RobotGroup.CreateUnassigned())
         {
+        }
+
+        protected Robot(
+            Guid id,
+            string name,
+            int energy,
+            RobotGroup group)
+        {
+            if (id == Guid.Empty)
+            {
+                throw new ArgumentException(
+                    "Roboti ID ei tohi olla tühi.");
+            }
+
+            ArgumentNullException.ThrowIfNull(group);
+
             if (string.IsNullOrWhiteSpace(name))
             {
                 throw new ArgumentException(
@@ -43,8 +78,27 @@ namespace RobotPlanet.Core
                     "Energia peab olema vahemikus 0 kuni 100.");
             }
 
+            Id = id;
             Name = name.Trim();
             this.energy = energy;
+            this.group = group;
+        }
+
+        public string ChangeGroup(RobotGroup newGroup)
+        {
+            ArgumentNullException.ThrowIfNull(newGroup);
+
+            if (newGroup.Id == Group.Id)
+            {
+                return $"{Name} on juba rühmas {Group.Name}.";
+            }
+
+            string oldGroupName = Group.Name;
+            Group = newGroup;
+
+            return
+                $"{Name} viidi rühmast {oldGroupName} " +
+                $"rühma {newGroup.Name}.";
         }
 
         public string Charge(int amount)
@@ -115,7 +169,8 @@ namespace RobotPlanet.Core
         public override string ToString()
         {
             return
-                $"{Name} ({GetType().Name}) – energia: {Energy}/100";
+                $"{Name} ({GetType().Name}, {Group.Name}) – " +
+                $"energia: {Energy}/100";
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

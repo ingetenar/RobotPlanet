@@ -34,6 +34,25 @@ namespace RobotPlanet.Core
             Subscribe(item);
         }
 
+        /// <summary>
+        /// Lisab salvestusest taastatud roboti ja loob tema reaktsioonide
+        /// seosed (sündmuste tellimused). Erinevalt Add-meetodist ei käivita
+        /// RobotAdded sündmust, sest robot ei ole maailma uus liige.
+        /// </summary>
+        public void Restore(T item)
+        {
+            ArgumentNullException.ThrowIfNull(item);
+
+            if (items.Contains(item))
+            {
+                return;
+            }
+
+            items.Add(item);
+
+            Subscribe(item);
+        }
+
         public void Remove(T item)
         {
             ArgumentNullException.ThrowIfNull(item);

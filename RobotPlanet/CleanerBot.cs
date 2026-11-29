@@ -11,6 +11,15 @@ namespace RobotPlanet.Core
         {
         }
 
+        public CleanerBot(
+            Guid id,
+            string name,
+            int energy,
+            RobotGroup group)
+            : base(id, name, energy, group)
+        {
+        }
+
         public override string PerformAction()
         {
             const int energyCost = 10;

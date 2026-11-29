@@ -1,10 +1,13 @@
 using RobotPlanet.Core;
+using RobotPlanet.Core.Storage;
 using RobotPlanet.WPF.Commands;
+using RobotPlanet.WPF.Services;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
@@ -15,16 +18,21 @@ namespace RobotPlanet.WPF.ViewModels
 {
     public class MainViewModel : INotifyPropertyChanged
     {
-        private readonly Repository<CleanerBot> cleanerRepository = new();
-        private readonly Repository<ExplorerBot> explorerRepository = new();
-        private readonly Repository<RepairBot> repairRepository = new();
-        private readonly Repository<GuardBot> guardRepository = new();
+        // Vol.4: kõik Repository<T> hoidlad ja rühmad on ühes RobotWorld
+        // objektis, et laadimisel saaks maailma korraga välja vahetada.
+        private RobotWorld world = RobotWorld.CreateDefault();
 
-        private readonly Repository<MedicBot> medicRepository = new();
-        private readonly Repository<MinerBot> minerRepository = new();
-        private readonly Repository<ChefBot> chefRepository = new();
+        private readonly IFileDialogService fileDialogService;
 
         private readonly Dictionary<Robot, int> readLogCounts = new();
+
+        private RobotGroup? selectedNewRobotGroup;
+        private RobotGroup? selectedTargetGroup;
+        private string newGroupName = string.Empty;
+
+        private WorldStorageOption? selectedStorageOption;
+        private bool isBusy;
+        private string storageStatus = "Maailma pole veel salvestatud.";
 
         private Robot? selectedRobot;
         private string selectedRepositoryName = "CleanerBot";
@@ -39,8 +47,31 @@ namespace RobotPlanet.WPF.ViewModels
         private bool isSimulationRunning;
         private bool simulateError;
 
-        public MainViewModel()
+        public MainViewModel(
+            IWorldStorage defaultStorage,
+            IEnumerable<WorldStorageOption> storageOptions,
+            IFileDialogService fileDialogService)
         {
+            ArgumentNullException.ThrowIfNull(defaultStorage);
+            ArgumentNullException.ThrowIfNull(storageOptions);
+
+            this.fileDialogService = fileDialogService
+                ?? throw new ArgumentNullException(nameof(fileDialogService));
+
+            foreach (WorldStorageOption option in storageOptions)
+            {
+                StorageOptions.Add(option);
+            }
+
+            // DI kaudu käivitamisel valitud teostus on vaikimisi valik.
+            selectedStorageOption = StorageOptions.FirstOrDefault(
+                option => ReferenceEquals(option.Storage, defaultStorage))
+                ?? StorageOptions.FirstOrDefault();
+
+            DefaultStorageText =
+                $"DI kaudu valitud vaikimisi teostus: " +
+                $"{defaultStorage.GetType().Name}";
+
             AddCommand = new RelayCommand(
                 AddRobot,
                 CanAddRobot);
@@ -84,21 +115,37 @@ namespace RobotPlanet.WPF.ViewModels
                 CancelSimulation,
                 () => IsSimulationRunning);
 
+            AddGroupCommand = new RelayCommand(
+                AddGroup,
+                () => !string.IsNullOrWhiteSpace(NewGroupName));
+
+            ChangeGroupCommand = new RelayCommand(
+                ChangeGroup,
+                () => SelectedRobot != null && SelectedTargetGroup != null);
+
+            SaveWorldCommand = new RelayCommand(
+                SaveWorld,
+                () => !IsBusy && SelectedStorageOption != null);
+
+            LoadWorldCommand = new RelayCommand(
+                LoadWorld,
+                () => !IsBusy && SelectedStorageOption != null);
+
             LogMessage("Rakendus käivitati.");
+            LogMessage(DefaultStorageText);
+            RefreshGroups();
             RefreshDisplayedRobots();
             RefreshSimulationOptions();
         }
 
-        public ObservableCollection<string> RepositoryNames { get; } = new()
-        {
-            "CleanerBot",
-            "ExplorerBot",
-            "RepairBot",
-            "GuardBot",
-            "MedicBot",
-            "MinerBot",
-            "ChefBot"
-        };
+        public ObservableCollection<string> RepositoryNames { get; } =
+            new(RobotFactory.KnownTypes);
+
+        public ObservableCollection<RobotGroup> Groups { get; } = new();
+
+        public ObservableCollection<WorldStorageOption> StorageOptions { get; } = new();
+
+        public string DefaultStorageText { get; }
 
         public ObservableCollection<Robot> Robots { get; } = new();
 
@@ -204,6 +251,8 @@ namespace RobotPlanet.WPF.ViewModels
                 OnPropertyChanged(nameof(SelectedRobotDetails));
                 OnPropertyChanged(nameof(SelectedRobotEnergyText));
 
+                SelectedTargetGroup = value?.Group;
+
                 RaiseRobotCommandCanExecuteChanged();
             }
         }
@@ -220,6 +269,8 @@ namespace RobotPlanet.WPF.ViewModels
                 return
                     $"Nimi: {SelectedRobot.Name}\n" +
                     $"Tüüp: {SelectedRobot.GetType().Name}\n" +
+                    $"Rühm: {SelectedRobot.Group.Name}\n" +
+                    $"ID: {SelectedRobot.Id}\n" +
                     $"Võimed: {GetRobotAbilities(SelectedRobot)}";
             }
         }
@@ -341,6 +392,115 @@ namespace RobotPlanet.WPF.ViewModels
 
         public ICommand CancelSimulationCommand { get; }
 
+        public ICommand AddGroupCommand { get; }
+
+        public ICommand ChangeGroupCommand { get; }
+
+        public ICommand SaveWorldCommand { get; }
+
+        public ICommand LoadWorldCommand { get; }
+
+        public RobotGroup? SelectedNewRobotGroup
+        {
+            get => selectedNewRobotGroup;
+
+            set
+            {
+                if (ReferenceEquals(selectedNewRobotGroup, value))
+                {
+                    return;
+                }
+
+                selectedNewRobotGroup = value;
+                OnPropertyChanged();
+                RaiseAddCanExecuteChanged();
+            }
+        }
+
+        public RobotGroup? SelectedTargetGroup
+        {
+            get => selectedTargetGroup;
+
+            set
+            {
+                if (ReferenceEquals(selectedTargetGroup, value))
+                {
+                    return;
+                }
+
+                selectedTargetGroup = value;
+                OnPropertyChanged();
+                RaiseCanExecuteChanged(ChangeGroupCommand);
+            }
+        }
+
+        public string NewGroupName
+        {
+            get => newGroupName;
+
+            set
+            {
+                if (newGroupName == value)
+                {
+                    return;
+                }
+
+                newGroupName = value;
+                OnPropertyChanged();
+                RaiseCanExecuteChanged(AddGroupCommand);
+            }
+        }
+
+        public WorldStorageOption? SelectedStorageOption
+        {
+            get => selectedStorageOption;
+
+            set
+            {
+                if (ReferenceEquals(selectedStorageOption, value))
+                {
+                    return;
+                }
+
+                selectedStorageOption = value;
+                OnPropertyChanged();
+                RaiseStorageCanExecuteChanged();
+            }
+        }
+
+        public bool IsBusy
+        {
+            get => isBusy;
+
+            private set
+            {
+                if (isBusy == value)
+                {
+                    return;
+                }
+
+                isBusy = value;
+                OnPropertyChanged();
+                RaiseStorageCanExecuteChanged();
+            }
+        }
+
+        public string StorageStatus
+        {
+            get => storageStatus;
+
+            private set
+            {
+                if (storageStatus == value)
+                {
+                    return;
+                }
+
+                storageStatus = value;
+                OnPropertyChanged();
+            }
+        }
+
         private bool CanAddRobot()
         {
             if (string.IsNullOrWhiteSpace(NewRobotName))
@@ -353,7 +513,9 @@ namespace RobotPlanet.WPF.ViewModels
                 return false;
             }
 
-            return energy >= 0 && energy <= 100;
+            return energy >= 0 &&
+                   energy <= 100 &&
+                   SelectedNewRobotGroup != null;
         }
 
         private void AddRobot()
@@ -383,7 +545,8 @@ namespace RobotPlanet.WPF.ViewModels
 
                 LogMessage(
                     $"Lisati {robot.GetType().Name} nimega " +
-                    $"{robot.Name}. Energia: {robot.Energy}/100.");
+                    $"{robot.Name} rühma {robot.Group.Name}. " +
+                    $"Energia: {robot.Energy}/100.");
 
                 NewRobotName = string.Empty;
                 NewRobotEnergy = "100";
@@ -402,75 +565,18 @@ namespace RobotPlanet.WPF.ViewModels
 
         private Robot CreateAndAddRobot(int energy)
         {
-            switch (SelectedRepositoryName)
-            {
-                case "CleanerBot":
-                    {
-                        CleanerBot robot =
-                            new CleanerBot(NewRobotName, energy);
+            RobotGroup group = SelectedNewRobotGroup
+                ?? throw new ArgumentException("Vali robotile rühm.");
 
-                        cleanerRepository.Add(robot);
-                        return robot;
-                    }
+            Robot robot = RobotFactory.Create(
+                SelectedRepositoryName,
+                Guid.NewGuid(),
+                NewRobotName,
+                energy,
+                group);
 
-                case "ExplorerBot":
-                    {
-                        ExplorerBot robot =
-                            new ExplorerBot(NewRobotName, energy);
-
-                        explorerRepository.Add(robot);
-                        return robot;
-                    }
-
-                case "RepairBot":
-                    {
-                        RepairBot robot =
-                            new RepairBot(NewRobotName, energy);
-
-                        repairRepository.Add(robot);
-                        return robot;
-                    }
-
-                case "GuardBot":
-                    {
-                        GuardBot robot =
-                            new GuardBot(NewRobotName, energy);
-
-                        guardRepository.Add(robot);
-                        return robot;
-                    }
-
-                case "MedicBot":
-                    {
-                        MedicBot robot =
-                            new MedicBot(NewRobotName, energy);
-
-                        medicRepository.Add(robot);
-                        return robot;
-                    }
-
-                case "MinerBot":
-                    {
-                        MinerBot robot =
-                            new MinerBot(NewRobotName, energy);
-
-                        minerRepository.Add(robot);
-                        return robot;
-                    }
-
-                case "ChefBot":
-                    {
-                        ChefBot robot =
-                            new ChefBot(NewRobotName, energy);
-
-                        chefRepository.Add(robot);
-                        return robot;
-                    }
-
-                default:
-                    throw new InvalidOperationException(
-                        "Tundmatu roboti tüüp.");
-            }
+            world.Add(robot);
+            return robot;
         }
 
         private void RemoveRobot()
@@ -482,40 +588,14 @@ namespace RobotPlanet.WPF.ViewModels
 
             Robot removedRobot = SelectedRobot;
 
-            switch (removedRobot)
+            try
             {
-                case CleanerBot cleanerBot:
-                    cleanerRepository.Remove(cleanerBot);
-                    break;
-
-                case ExplorerBot explorerBot:
-                    explorerRepository.Remove(explorerBot);
-                    break;
-
-                case RepairBot repairBot:
-                    repairRepository.Remove(repairBot);
-                    break;
-
-                case GuardBot guardBot:
-                    guardRepository.Remove(guardBot);
-                    break;
-
-                case MedicBot medicBot:
-                    medicRepository.Remove(medicBot);
-                    break;
-
-                case MinerBot minerBot:
-                    minerRepository.Remove(minerBot);
-                    break;
-
-                case ChefBot chefBot:
-                    chefRepository.Remove(chefBot);
-                    break;
-
-                default:
-                    LogMessage(
-                        "Viga: valitud roboti hoidlat ei leitud.");
-                    return;
+                world.Remove(removedRobot);
+            }
+            catch (InvalidOperationException exception)
+            {
+                LogMessage($"Viga: {exception.Message}");
+                return;
             }
 
             SelectedRobot = null;
@@ -553,47 +633,14 @@ namespace RobotPlanet.WPF.ViewModels
 
             string result;
 
-            switch (SelectedRobot)
+            try
             {
-                case CleanerBot cleanerBot:
-                    result = cleanerRepository
-                        .TriggerCrazyAction(cleanerBot);
-                    break;
-
-                case ExplorerBot explorerBot:
-                    result = explorerRepository
-                        .TriggerCrazyAction(explorerBot);
-                    break;
-
-                case RepairBot repairBot:
-                    result = repairRepository
-                        .TriggerCrazyAction(repairBot);
-                    break;
-
-                case GuardBot guardBot:
-                    result = guardRepository
-                        .TriggerCrazyAction(guardBot);
-                    break;
-
-                case MedicBot medicBot:
-                    result = medicRepository
-                        .TriggerCrazyAction(medicBot);
-                    break;
-
-                case MinerBot minerBot:
-                    result = minerRepository
-                        .TriggerCrazyAction(minerBot);
-                    break;
-
-                case ChefBot chefBot:
-                    result = chefRepository
-                        .TriggerCrazyAction(chefBot);
-                    break;
-
-                default:
-                    LogMessage(
-                        "Viga: valitud roboti hoidlat ei leitud.");
-                    return;
+                result = world.TriggerCrazyAction(SelectedRobot);
+            }
+            catch (InvalidOperationException exception)
+            {
+                LogMessage($"Viga: {exception.Message}");
+                return;
             }
 
             LogMessage(result);
@@ -693,42 +740,12 @@ namespace RobotPlanet.WPF.ViewModels
 
         private IEnumerable<Robot> GetSelectedRepositoryRobots()
         {
-            return SelectedRepositoryName switch
-            {
-                "CleanerBot" =>
-                    cleanerRepository.GetAll().Cast<Robot>(),
-
-                "ExplorerBot" =>
-                    explorerRepository.GetAll().Cast<Robot>(),
-
-                "RepairBot" =>
-                    repairRepository.GetAll().Cast<Robot>(),
-
-                "GuardBot" =>
-                    guardRepository.GetAll().Cast<Robot>(),
-
-                "MedicBot" =>
-                    medicRepository.GetAll().Cast<Robot>(),
-
-                "MinerBot" =>
-                    minerRepository.GetAll().Cast<Robot>(),
-
-                "ChefBot" =>
-                    chefRepository.GetAll().Cast<Robot>(),
-
-                _ => Enumerable.Empty<Robot>()
-            };
+            return world.GetByType(SelectedRepositoryName);
         }
 
         private IEnumerable<Robot> GetAllRobots()
         {
-            return cleanerRepository.GetAll().Cast<Robot>()
-                .Concat(explorerRepository.GetAll())
-                .Concat(repairRepository.GetAll())
-                .Concat(guardRepository.GetAll())
-                .Concat(medicRepository.GetAll())
-                .Concat(minerRepository.GetAll())
-                .Concat(chefRepository.GetAll());
+            return world.GetAll();
         }
 
         private void SyncRobotLogs()
@@ -1073,6 +1090,260 @@ namespace RobotPlanet.WPF.ViewModels
                 $"{result.DurationMilliseconds} ms";
         }
 
+        // ===================== Vol.4: rühmad =====================
+
+        private void AddGroup()
+        {
+            try
+            {
+                RobotGroup group = world.AddGroup(NewGroupName);
+
+                RefreshGroups();
+                SelectedNewRobotGroup = group;
+                NewGroupName = string.Empty;
+
+                LogMessage($"Lisati rühm {group.Name}.");
+            }
+            catch (ArgumentException exception)
+            {
+                LogMessage($"Viga: {exception.Message}");
+            }
+        }
+
+        private void ChangeGroup()
+        {
+            if (SelectedRobot == null || SelectedTargetGroup == null)
+            {
+                return;
+            }
+
+            string result = SelectedRobot.ChangeGroup(SelectedTargetGroup);
+
+            LogMessage(result);
+            RefreshRobotState();
+        }
+
+        private void RefreshGroups()
+        {
+            Guid? previousNewGroupId = SelectedNewRobotGroup?.Id;
+
+            Groups.Clear();
+
+            foreach (RobotGroup group in world.Groups.OrderBy(g => g.Name))
+            {
+                Groups.Add(group);
+            }
+
+            SelectedNewRobotGroup =
+                Groups.FirstOrDefault(group => group.Id == previousNewGroupId)
+                ?? Groups.FirstOrDefault();
+
+            SelectedTargetGroup = SelectedRobot?.Group;
+        }
+
+        // ============ Vol.4: maailma salvestamine ja laadimine ============
+
+        private async void SaveWorld()
+        {
+            await SaveWorldAsync();
+        }
+
+        private async void LoadWorld()
+        {
+            await LoadWorldAsync();
+        }
+
+        private async Task SaveWorldAsync()
+        {
+            WorldStorageOption? option = SelectedStorageOption;
+
+            if (option == null || IsBusy)
+            {
+                return;
+            }
+
+            string path = option.Name;
+
+            if (option.RequiresFile)
+            {
+                string? selectedPath = fileDialogService.ShowSaveFileDialog(
+                    option.FileFilter!,
+                    option.FileExtension!,
+                    $"robotplanet-world{option.FileExtension}");
+
+                if (selectedPath == null)
+                {
+                    return;
+                }
+
+                path = selectedPath;
+            }
+
+            IsBusy = true;
+            StorageStatus = $"Salvestan ({option.Name})...";
+
+            try
+            {
+                using CancellationTokenSource timeout =
+                    new(TimeSpan.FromSeconds(60));
+
+                WorldDto dto = WorldMapper.ToDto(world);
+
+                await option.Storage.SaveAsync(dto, path, timeout.Token);
+
+                string target = option.RequiresFile ? path : "LocalDB andmebaas";
+
+                StorageStatus =
+                    $"Salvestatud {DateTime.Now:HH:mm:ss}: " +
+                    $"{dto.Robots.Count} robotit, {dto.Groups.Count} rühma → " +
+                    $"{target}";
+
+                LogMessage(
+                    $"Maailm salvestati ({option.Storage.GetType().Name}): " +
+                    $"{target}.");
+            }
+            catch (Exception exception) when (IsExpectedStorageError(exception))
+            {
+                ReportStorageError("Salvestamine ebaõnnestus", exception);
+            }
+            catch (Exception exception)
+            {
+                ReportStorageError(
+                    "Salvestamine ebaõnnestus",
+                    new WorldStorageException(
+                        $"Ootamatu viga: {exception.Message}",
+                        exception));
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private async Task LoadWorldAsync()
+        {
+            WorldStorageOption? option = SelectedStorageOption;
+
+            if (option == null || IsBusy)
+            {
+                return;
+            }
+
+            string path = option.Name;
+
+            if (option.RequiresFile)
+            {
+                string? selectedPath =
+                    fileDialogService.ShowOpenFileDialog(option.FileFilter!);
+
+                if (selectedPath == null)
+                {
+                    return;
+                }
+
+                path = selectedPath;
+            }
+
+            IsBusy = true;
+            StorageStatus = $"Laadin ({option.Name})...";
+
+            try
+            {
+                using CancellationTokenSource timeout =
+                    new(TimeSpan.FromSeconds(60));
+
+                WorldDto dto = await option.Storage.LoadAsync(path, timeout.Token);
+
+                // Uus maailm luuakse ja kontrollitakse täielikult enne,
+                // kui senine maailm välja vahetatakse.
+                RobotWorld loadedWorld = WorldMapper.FromDto(dto);
+
+                ReplaceWorld(loadedWorld);
+
+                string source = option.RequiresFile ? path : "LocalDB andmebaas";
+
+                StorageStatus =
+                    $"Laaditud {DateTime.Now:HH:mm:ss}: " +
+                    $"{dto.Robots.Count} robotit, {dto.Groups.Count} rühma ← " +
+                    $"{source}";
+
+                LogMessage(
+                    $"Maailm laaditi ({option.Storage.GetType().Name}): " +
+                    $"{dto.Robots.Count} robotit, {dto.Groups.Count} rühma.");
+            }
+            catch (Exception exception) when (IsExpectedStorageError(exception))
+            {
+                ReportStorageError("Laadimine ebaõnnestus", exception);
+            }
+            catch (Exception exception)
+            {
+                ReportStorageError(
+                    "Laadimine ebaõnnestus",
+                    new WorldStorageException(
+                        $"Ootamatu viga: {exception.Message}",
+                        exception));
+            }
+            finally
+            {
+                IsBusy = false;
+            }
+        }
+
+        private void ReplaceWorld(RobotWorld loadedWorld)
+        {
+            SelectedRobot = null;
+
+            world = loadedWorld;
+            readLogCounts.Clear();
+
+            // Taastamise ajal lisatud logikirjeid ei näidata uuesti.
+            foreach (Robot robot in world.GetAll())
+            {
+                readLogCounts[robot] = robot.Log.Count;
+            }
+
+            RefreshGroups();
+            RefreshDisplayedRobots();
+            RefreshSimulationOptions();
+        }
+
+        private static bool IsExpectedStorageError(Exception exception)
+        {
+            return exception is WorldStorageException
+                or IOException
+                or UnauthorizedAccessException
+                or ArgumentException
+                or OperationCanceledException;
+        }
+
+        private void ReportStorageError(string title, Exception exception)
+        {
+            string message = exception switch
+            {
+                OperationCanceledException =>
+                    "Toiming katkestati, sest see võttis liiga kaua aega.",
+                UnauthorizedAccessException =>
+                    "Faili kasutamiseks puuduvad õigused.",
+                IOException =>
+                    $"Failiga töötamisel tekkis viga: {exception.Message}",
+                _ => exception.Message
+            };
+
+            StorageStatus = $"{title}. Senine maailm jäi alles.";
+
+            LogMessage($"Viga: {title.ToLowerInvariant()}: {message}");
+
+            fileDialogService.ShowError(
+                title,
+                message + "\n\nSenine maailm jäi muutmata.");
+        }
+
+        private void RaiseStorageCanExecuteChanged()
+        {
+            RaiseCanExecuteChanged(SaveWorldCommand);
+            RaiseCanExecuteChanged(LoadWorldCommand);
+        }
+
         private void RaiseAddCanExecuteChanged()
         {
             RaiseCanExecuteChanged(AddCommand);
@@ -1086,6 +1357,7 @@ namespace RobotPlanet.WPF.ViewModels
             RaiseCanExecuteChanged(ChargeCommand);
             RaiseCanExecuteChanged(ScanCommand);
             RaiseCanExecuteChanged(RepairCommand);
+            RaiseCanExecuteChanged(ChangeGroupCommand);
         }
 
         private void RaiseSimulationCanExecuteChanged()
