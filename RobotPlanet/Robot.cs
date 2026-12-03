@@ -7,7 +7,8 @@ namespace RobotPlanet.Core
 {
     public abstract class Robot : INotifyPropertyChanged
     {
-        private int energy;
+        // Vol.5: energia hoitakse väärtusobjektina (EnergyLevel).
+        private EnergyLevel energy;
         private RobotGroup group;
 
         public Guid Id { get; }
@@ -29,7 +30,9 @@ namespace RobotPlanet.Core
             }
         }
 
-        public int Energy
+        public int Energy => energy.Value;
+
+        public EnergyLevel EnergyLevel
         {
             get => energy;
             private set
@@ -40,6 +43,7 @@ namespace RobotPlanet.Core
                 }
 
                 energy = value;
+                OnPropertyChanged(nameof(Energy));
                 OnPropertyChanged();
             }
         }
@@ -71,20 +75,21 @@ namespace RobotPlanet.Core
                     "Roboti nimi ei tohi olla tühi.");
             }
 
-            if (energy < 0 || energy > 100)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(energy),
-                    "Energia peab olema vahemikus 0 kuni 100.");
-            }
+            // EnergyLevel kontrollib vahemikku 0..100 ise.
+            EnergyLevel energyLevel = new(energy);
 
             Id = id;
             Name = name.Trim();
-            this.energy = energy;
+            this.energy = energyLevel;
             this.group = group;
         }
 
-        public string ChangeGroup(RobotGroup newGroup)
+        /// <summary>
+        /// Vol.5: internal – väljastpoolt Core-projekti saab rühma vahetada
+        /// ainult agregaadi juure RobotWorld.MoveRobotToGroup kaudu,
+        /// et rühma mahutavuse reeglist ei saaks mööda minna.
+        /// </summary>
+        internal string ChangeGroup(RobotGroup newGroup)
         {
             ArgumentNullException.ThrowIfNull(newGroup);
 
@@ -108,12 +113,12 @@ namespace RobotPlanet.Core
                 return "Laadimise kogus peab olema suurem kui null.";
             }
 
-            if (Energy + amount > 100)
+            if (!EnergyLevel.CanCharge(amount))
             {
                 return $"{Name}: energiat ei saa laadida üle 100.";
             }
 
-            Energy += amount;
+            EnergyLevel = EnergyLevel.Charge(amount);
 
             return
                 $"{Name} laadis {amount} energiapunkti. " +
@@ -122,23 +127,18 @@ namespace RobotPlanet.Core
 
         protected bool TryUseEnergy(int amount)
         {
-            if (amount <= 0 || Energy < amount)
+            if (!EnergyLevel.CanSpend(amount))
             {
                 return false;
             }
 
-            Energy -= amount;
+            EnergyLevel = EnergyLevel.Spend(amount);
             return true;
         }
 
         protected void IncreaseEnergy(int amount)
         {
-            if (amount <= 0)
-            {
-                return;
-            }
-
-            Energy = Math.Min(100, Energy + amount);
+            EnergyLevel = EnergyLevel.AddCapped(amount);
         }
 
         public virtual void Welcome(Robot robot)

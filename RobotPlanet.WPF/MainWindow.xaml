@@ -311,7 +311,7 @@
                 </Grid>
             </Grid>
 
-            <GroupBox Header="Robot Planet Vol.4 – Maailma salvestamine (JSON / XML / LocalDB)"
+            <GroupBox Header="Robot Planet Vol.5 – Maailma salvestamine (JSON / XML / ADO.NET / EF Core)"
                       Margin="0,25,0,0"
                       Padding="15">
 

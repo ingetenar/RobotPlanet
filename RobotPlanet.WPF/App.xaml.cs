@@ -1,6 +1,9 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using RobotPlanet.Core.Services;
 using RobotPlanet.Core.Storage;
+using RobotPlanet.Data;
 using RobotPlanet.WPF.Services;
 using RobotPlanet.WPF.ViewModels;
 using System;
@@ -48,10 +51,21 @@ namespace RobotPlanet.WPF
                 ?? throw new InvalidOperationException(
                     "appsettings.json failis puudub ühendusstring RobotPlanetDb.");
 
+            string efConnectionString =
+                configuration.GetConnectionString("RobotPlanetEfDb")
+                ?? throw new InvalidOperationException(
+                    "appsettings.json failis puudub ühendusstring RobotPlanetEfDb.");
+
+            // Vol.5: EF Core. Factory loob igale salvestamisele/laadimisele
+            // uue konteksti (pika elueaga WPF-aken ei hoia DbContexti lahti).
+            services.AddDbContextFactory<RobotPlanetContext>(options =>
+                options.UseSqlServer(efConnectionString));
+
             // Kõik salvestusteostused järgivad sama IWorldStorage lepingut.
             services.AddSingleton<JsonWorldStorage>();
             services.AddSingleton<XmlWorldStorage>();
             services.AddSingleton(_ => new SqlWorldStorage(connectionString));
+            services.AddSingleton<EfWorldStorage>();
 
             services.AddSingleton(provider => new WorldStorageOption(
                 "JSON",
@@ -69,8 +83,13 @@ namespace RobotPlanet.WPF
                 "LocalDB",
                 provider.GetRequiredService<SqlWorldStorage>()));
 
+            services.AddSingleton(provider => new WorldStorageOption(
+                "EF",
+                provider.GetRequiredService<EfWorldStorage>()));
+
             // Vaikimisi teostus valitakse käivitamisel appsettings.json failist
-            // (Storage:Default = JSON | XML | LocalDB).
+            // (Storage:Default = JSON | XML | LocalDB | EF).
+            // LocalDB = ADO.NET teostus, EF = EF Core teostus.
             string defaultStorageName =
                 configuration["Storage:Default"] ?? "JSON";
 
@@ -89,6 +108,7 @@ namespace RobotPlanet.WPF
             });
 
             services.AddSingleton<IFileDialogService, FileDialogService>();
+            services.AddSingleton<WorldPersistenceService>();
             services.AddSingleton<MainViewModel>();
             services.AddSingleton<MainWindow>();
         }

@@ -8,6 +8,13 @@ namespace RobotPlanet.Core
     /// Kogu robotiplaneedi domeenimudel: iga robotitüübi oma
     /// Repository&lt;T&gt; hoidla ja robotite rühmad.
     /// Salvestamisel ja laadimisel vahetatakse välja terve RobotWorld objekt.
+    ///
+    /// Vol.5 (DDD): RobotWorld on agregaadi juur (Aggregate Root).
+    /// Robotite lisamine, taastamine ja rühma vahetamine käivad ainult
+    /// tema meetodite kaudu, seega kehtivad invariandid kõigile kutsujatele:
+    ///  - roboti ID on maailmas unikaalne;
+    ///  - rühma nimi on unikaalne;
+    ///  - rühmas on kõige rohkem nii palju roboteid, kui mahutavus lubab.
     /// </summary>
     public class RobotWorld
     {
@@ -73,6 +80,7 @@ namespace RobotPlanet.Core
             ArgumentNullException.ThrowIfNull(robot);
             EnsureGroupBelongsToWorld(robot);
             EnsureIdIsUnique(robot);
+            EnsureGroupHasRoom(robot.Group);
 
             switch (robot)
             {
@@ -93,6 +101,7 @@ namespace RobotPlanet.Core
             ArgumentNullException.ThrowIfNull(robot);
             EnsureGroupBelongsToWorld(robot);
             EnsureIdIsUnique(robot);
+            EnsureGroupHasRoom(robot.Group);
 
             switch (robot)
             {
@@ -122,6 +131,40 @@ namespace RobotPlanet.Core
                 case ChefBot bot: chefRepository.Remove(bot); break;
                 default: throw UnknownType(robot);
             }
+        }
+
+        /// <summary>
+        /// Vol.5: ainus koht, kus robot saab rühma vahetada.
+        /// Kõigepealt kontrollid, alles siis muudatus (vt loeng 07, AddVehicle).
+        /// </summary>
+        public string MoveRobotToGroup(Robot robot, RobotGroup targetGroup)
+        {
+            ArgumentNullException.ThrowIfNull(robot);
+            ArgumentNullException.ThrowIfNull(targetGroup);
+
+            if (!GetAll().Any(existing => ReferenceEquals(existing, robot)))
+            {
+                throw new InvalidOperationException(
+                    $"Robot {robot.Name} ei kuulu sellesse maailma.");
+            }
+
+            RobotGroup group = FindGroup(targetGroup.Id)
+                ?? throw new InvalidOperationException(
+                    $"Rühma {targetGroup.Name} selles maailmas pole.");
+
+            if (group.Id == robot.Group.Id)
+            {
+                return $"{robot.Name} on juba rühmas {group.Name}.";
+            }
+
+            EnsureGroupHasRoom(group);
+
+            return robot.ChangeGroup(group);
+        }
+
+        public int CountRobotsInGroup(Guid groupId)
+        {
+            return GetAll().Count(robot => robot.Group.Id == groupId);
         }
 
         public string TriggerCrazyAction(Robot robot)
@@ -172,6 +215,16 @@ namespace RobotPlanet.Core
             if (FindGroup(robot.Group.Id) == null)
             {
                 AddGroup(robot.Group);
+            }
+        }
+
+        private void EnsureGroupHasRoom(RobotGroup group)
+        {
+            if (group.Capacity is int capacity &&
+                CountRobotsInGroup(group.Id) >= capacity)
+            {
+                throw new InvalidOperationException(
+                    $"Rühm {group.Name} on täis ({capacity} robotit).");
             }
         }
 

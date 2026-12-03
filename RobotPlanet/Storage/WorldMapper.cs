@@ -86,7 +86,19 @@ namespace RobotPlanet.Core.Storage
                         exception);
                 }
 
-                world.Restore(robot);
+                try
+                {
+                    world.Restore(robot);
+                }
+                catch (InvalidOperationException exception)
+                {
+                    // Vol.5: ka taastamisel kehtivad agregaadi reeglid
+                    // (nt rühma mahutavus).
+                    throw new WorldDataException(
+                        $"Robotit „{robotDto.Name}” ei saa taastada: " +
+                        exception.Message,
+                        exception);
+                }
             }
 
             return world;

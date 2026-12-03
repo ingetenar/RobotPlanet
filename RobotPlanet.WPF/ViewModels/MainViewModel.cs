@@ -1,4 +1,5 @@
 using RobotPlanet.Core;
+using RobotPlanet.Core.Services;
 using RobotPlanet.Core.Storage;
 using RobotPlanet.WPF.Commands;
 using RobotPlanet.WPF.Services;
@@ -23,6 +24,9 @@ namespace RobotPlanet.WPF.ViewModels
         private RobotWorld world = RobotWorld.CreateDefault();
 
         private readonly IFileDialogService fileDialogService;
+
+        // Vol.5 (SRP/DIP): salvestamise sammud on rakendusteenuses.
+        private readonly WorldPersistenceService persistenceService;
 
         private readonly Dictionary<Robot, int> readLogCounts = new();
 
@@ -50,13 +54,17 @@ namespace RobotPlanet.WPF.ViewModels
         public MainViewModel(
             IWorldStorage defaultStorage,
             IEnumerable<WorldStorageOption> storageOptions,
-            IFileDialogService fileDialogService)
+            IFileDialogService fileDialogService,
+            WorldPersistenceService persistenceService)
         {
             ArgumentNullException.ThrowIfNull(defaultStorage);
             ArgumentNullException.ThrowIfNull(storageOptions);
 
             this.fileDialogService = fileDialogService
                 ?? throw new ArgumentNullException(nameof(fileDialogService));
+
+            this.persistenceService = persistenceService
+                ?? throw new ArgumentNullException(nameof(persistenceService));
 
             foreach (WorldStorageOption option in storageOptions)
             {
@@ -553,6 +561,11 @@ namespace RobotPlanet.WPF.ViewModels
             }
             catch (ArgumentException exception)
             {
+                LogMessage($"Viga: {exception.Message}");
+            }
+            catch (InvalidOperationException exception)
+            {
+                // Vol.5: domeenireegel (nt rühm on täis).
                 LogMessage($"Viga: {exception.Message}");
             }
             catch (Exception exception)
@@ -1117,9 +1130,21 @@ namespace RobotPlanet.WPF.ViewModels
                 return;
             }
 
-            string result = SelectedRobot.ChangeGroup(SelectedTargetGroup);
+            try
+            {
+                // Vol.5: rühma vahetus käib agregaadi juure kaudu,
+                // mis kontrollib rühma mahutavust.
+                string result = world.MoveRobotToGroup(
+                    SelectedRobot,
+                    SelectedTargetGroup);
 
-            LogMessage(result);
+                LogMessage(result);
+            }
+            catch (InvalidOperationException exception)
+            {
+                LogMessage($"Viga: {exception.Message}");
+            }
+
             RefreshRobotState();
         }
 
@@ -1187,15 +1212,17 @@ namespace RobotPlanet.WPF.ViewModels
                 using CancellationTokenSource timeout =
                     new(TimeSpan.FromSeconds(60));
 
-                WorldDto dto = WorldMapper.ToDto(world);
-
-                await option.Storage.SaveAsync(dto, path, timeout.Token);
+                WorldSaveResult saved = await persistenceService.SaveAsync(
+                    world,
+                    option.Storage,
+                    path,
+                    timeout.Token);
 
                 string target = option.RequiresFile ? path : "LocalDB andmebaas";
 
                 StorageStatus =
                     $"Salvestatud {DateTime.Now:HH:mm:ss}: " +
-                    $"{dto.Robots.Count} robotit, {dto.Groups.Count} rühma → " +
+                    $"{saved.RobotCount} robotit, {saved.GroupCount} rühma → " +
                     $"{target}";
 
                 LogMessage(
@@ -1252,24 +1279,28 @@ namespace RobotPlanet.WPF.ViewModels
                 using CancellationTokenSource timeout =
                     new(TimeSpan.FromSeconds(60));
 
-                WorldDto dto = await option.Storage.LoadAsync(path, timeout.Token);
-
                 // Uus maailm luuakse ja kontrollitakse täielikult enne,
                 // kui senine maailm välja vahetatakse.
-                RobotWorld loadedWorld = WorldMapper.FromDto(dto);
+                RobotWorld loadedWorld = await persistenceService.LoadAsync(
+                    option.Storage,
+                    path,
+                    timeout.Token);
 
                 ReplaceWorld(loadedWorld);
+
+                int robotCount = loadedWorld.GetAll().Count();
+                int groupCount = loadedWorld.Groups.Count;
 
                 string source = option.RequiresFile ? path : "LocalDB andmebaas";
 
                 StorageStatus =
                     $"Laaditud {DateTime.Now:HH:mm:ss}: " +
-                    $"{dto.Robots.Count} robotit, {dto.Groups.Count} rühma ← " +
+                    $"{robotCount} robotit, {groupCount} rühma ← " +
                     $"{source}";
 
                 LogMessage(
                     $"Maailm laaditi ({option.Storage.GetType().Name}): " +
-                    $"{dto.Robots.Count} robotit, {dto.Groups.Count} rühma.");
+                    $"{robotCount} robotit, {groupCount} rühma.");
             }
             catch (Exception exception) when (IsExpectedStorageError(exception))
             {

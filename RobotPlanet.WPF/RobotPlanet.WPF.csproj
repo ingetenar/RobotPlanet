@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RobotPlanet\RobotPlanet.Core.csproj" />
+    <ProjectReference Include="..\RobotPlanet.Data\RobotPlanet.Data.csproj" />
   </ItemGroup>
 
 </Project>
