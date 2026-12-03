@@ -8,10 +8,12 @@ Kasutaja saab roboteid lisada, valida ja eemaldada ning käivitada robotite tava
 
 ## Lahenduse struktuur
 
-Lahendus koosneb kahest projektist:
+Lahendus koosneb kolmest projektist:
 
 - `RobotPlanet.Core` – klassid, liidesed, valideerimine ja robotite tegevused.
+- `RobotPlanet.Data` – EF Core'i andmekiht (Vol.5).
 - `RobotPlanet.WPF` – kasutajaliides, robotite nimekiri, tegevusnupud ja logi.
+- `Database` – LocalDB andmebaasi loomise skript (Vol.4).
 
 WPF-projekt kasutab Core-projekti. Core-projekt ei sõltu WPF-projektist.
 
@@ -291,6 +293,295 @@ Pärast pull request'i avamist kontrollitakse:
 - rakenduse käivitamist.
 
 Kaasüliõpilase nimi ja pull request'i link lisatakse pärast koostööülesande lõpetamist.
+
+## Vol.4 – maailma salvestamine (JSON, XML, LocalDB)
+
+Vol.4 jätkab sama maailma, MVVM-i ja `Repository<T>` lahendust. Maailma olekut saab salvestada JSON- ja XML-faili ning LocalDB andmebaasi ja hiljem täpselt samal kujul taastada.
+
+### Mida salvestatakse
+
+Igal robotil on nüüd püsiv `Id` (`Guid`) ja rühm (`RobotGroup`). Salvestatakse:
+
+- roboti ID, tüüp (`CleanerBot`, `MedicBot` jne), nimi;
+- muutuv olek – energia;
+- rühmakuuluvus (`GroupId`) ning kõik maailma rühmad.
+
+Aknaid, käske ega sündmuste tellimusi ei salvestata. Selleks on eraldi DTO-d kaustas `RobotPlanet/Storage`:
+
+```text
+WorldDto  → Version, SavedAtUtc, Groups, Robots
+GroupDto  → Id, Name
+RobotDto  → Id, Type, Name, Energy, GroupId
+```
+
+### Uued klassid
+
+| Klass | Ülesanne |
+|---|---|
+| `RobotGroup` | Rühm (meeskond), kuhu robot kuulub. |
+| `RobotFactory` | Loob tüübi nime järgi õige robotiklassi. |
+| `RobotWorld` | Hoiab kõiki `Repository<T>` hoidlaid ja rühmi; laadimisel vahetatakse terve maailm korraga. |
+| `IWorldStorage` | Ühine leping: `SaveAsync(WorldDto, path, token)` ja `LoadAsync(path, token)`. |
+| `JsonWorldStorage` | JSON-teostus (`System.Text.Json`). |
+| `XmlWorldStorage` | XML-teostus (`XmlSerializer`). |
+| `SqlWorldStorage` | LocalDB/ADO.NET teostus (`Microsoft.Data.SqlClient`). |
+| `WorldMapper` | Teisendab `RobotWorld` ↔ `WorldDto` ja kontrollib andmed enne taastamist. |
+| `IFileDialogService` | WPF-teenus failitee valimiseks ja veateate näitamiseks. |
+
+### Laadimine ja taastamine
+
+1. Valitud `IWorldStorage` loeb `WorldDto`.
+2. `WorldMapper.FromDto` kontrollib andmed: versioon, unikaalsed ID-d, tuntud tüübid, nimed, energia 0–100, olemasolevad rühmad.
+3. DTO-de põhjal luuakse **uus** `RobotWorld`: õiged robotitüübid, nende `Repository<T>` hoidlad ja reaktsioonide seosed (`Repository<T>.Restore` tellib sündmused uuesti).
+4. Alles pärast edukat lugemist ja kontrolli asendab ViewModel senise maailma ning värskendab UI kogumid.
+
+Vigase või sobimatu faili korral kuvatakse arusaadav teade (`MessageBox` + logi) ja senine maailm jääb muutmata. Salvestamisel kirjutatakse esmalt ajutisse faili, nii et katkenud salvestamine ei riku olemasolevat faili.
+
+### DI ja salvestusteostuse valik
+
+`App.xaml.cs` registreerib `Microsoft.Extensions.DependencyInjection` abil kõik kolm teostust. Vaikimisi teostus valitakse käivitamisel failist `RobotPlanet.WPF/appsettings.json`:
+
+```json
+"Storage": { "Default": "JSON" }
+```
+
+Võimalikud väärtused: `JSON`, `XML`, `LocalDB`. `MainViewModel` saab `IWorldStorage` sõltuvuse konstruktorist; aknas on näha rida „DI kaudu valitud vaikimisi teostus: …”. Salvestusviisi saab demo jaoks muuta ka aknas oleva valikuga.
+
+### LocalDB andmebaas
+
+Tabelid:
+
+```text
+WorldInfo   (Id = 1, Version, SavedAtUtc)
+RobotGroups (Id PK, Name UNIQUE)
+Robots      (Id PK, RobotType, Name, Energy CHECK 0..100,
+             GroupId FK → RobotGroups.Id)
+```
+
+Kõik SQL-käsud kasutavad parameetreid. Salvestamine (vanade ridade kustutamine ja uute lisamine) toimub ühe tehinguna: vea korral tehakse `Rollback`.
+
+#### Käivitusjuhend
+
+1. **Eeldus:** SQL Server Express LocalDB. See paigaldub koos Visual Studio töökoormusega „.NET desktop development” / „Data storage and processing”. Kontroll käsureal:
+   ```text
+   sqllocaldb info
+   sqllocaldb start MSSQLLocalDB
+   ```
+2. **Ühendus:** `RobotPlanet.WPF/appsettings.json`
+   ```json
+   "ConnectionStrings": {
+     "RobotPlanetDb": "Server=(localdb)\\MSSQLLocalDB;Database=RobotPlanetDb;Trusted_Connection=True;TrustServerCertificate=True"
+   }
+   ```
+3. **Andmebaas ja tabelid:** rakendus loob need ise esimesel LocalDB salvestamisel. Käsitsi loomiseks on skript `Database/CreateDatabase.sql`:
+   ```text
+   sqlcmd -S "(localdb)\MSSQLLocalDB" -i Database\CreateDatabase.sql
+   ```
+4. Käivita rakendus, vali „LocalDB” ja vajuta „Salvesta maailm”.
+
+### Demonstratsiooni käik
+
+1. Lisa robot, muuda tema olekut (tegevus/laadimine) ja vii ta teise rühma.
+2. Salvesta JSON-faili ja XML-faili (failid vaikimisi kaustas `Dokumendid\RobotPlanet`).
+3. Sulge rakendus, käivita uuesti ja laadi kumbki fail: ID-d, tüübid, energia ja rühmad taastuvad.
+4. Käivita taastatud maailmas `CrazyAction`: sama tüübi robotid reageerivad ja logi ning UI uuenevad.
+5. Proovi laadida vigast faili (nt JSON-fail XML-valikuga või suvaline tekstifail): kuvatakse veateade ja senine maailm jääb alles.
+6. Vali „LocalDB”, salvesta, taaskäivita ja laadi – sama seis taastub.
+7. Muuda `appsettings.json` failis `Storage:Default` väärtust ja näita, et käivitamisel valitakse teine teostus.
+
+Vol.4 lahenduse koostamisel kasutati abivahendina Claude'i (Anthropic); kood vaadati üle ja kontrolliti käsitsi.
+
+## Vol.5 – EF Core, SOLID ja DDD (Loeng 07)
+
+Vol.5 jätkab sama maailma: MVVM, rühmad, reaktsioonid ning JSON-, XML- ja ADO.NET-salvestus jäävad alles. Lisandub **EF Core'i teostus samale `IWorldStorage` lepingule** ning domeeni ja ViewModeli refaktoreerimine SOLID- ja DDD-põhimõtete järgi.
+
+### Lahenduse struktuur
+
+```text
+RobotPlanet.Core   – domeen (Robot, RobotWorld, RobotGroup, EnergyLevel),
+                     DTO-d, JSON/XML/ADO.NET salvestus, WorldPersistenceService
+RobotPlanet.Data   – EF Core: RobotPlanetContext, salvestusmudel (Entities),
+                     EfWorldStorage, design-time factory, Migrations
+RobotPlanet.WPF    – MVVM kasutajaliides ja DI kokkupanek (App.xaml.cs)
+```
+
+Sõltuvused: `WPF → Data → Core`. Core ei tea EF Core'ist midagi. ViewModel ei sisalda SQL-i, EF-i konfiguratsiooni ega domeenireegli koopiat.
+
+### EF või ADO.NET valik DI kaudu
+
+`App.xaml.cs` registreerib kõik teostused ja valib vaikimisi teostuse `appsettings.json` failist:
+
+```json
+"Storage": { "Default": "EF" }      // JSON | XML | LocalDB (ADO.NET) | EF
+```
+
+EF Core'i kontekst registreeritakse factory'na:
+
+```csharp
+services.AddDbContextFactory<RobotPlanetContext>(options =>
+    options.UseSqlServer(efConnectionString));
+services.AddSingleton<EfWorldStorage>();
+```
+
+`EfWorldStorage` loob iga salvestamise ja laadimise jaoks uue konteksti (`await using var db = await factory.CreateDbContextAsync(token)`), seega pika elueaga WPF-aken ei hoia `DbContext`i lahti. ADO.NET (`SqlWorldStorage`) ja EF (`EfWorldStorage`) kasutavad eraldi andmebaase (`RobotPlanetDb` ja `RobotPlanetEfDb`), et nende skeemid ei läheks segamini.
+
+### Päriluse kaardistus: TPH
+
+Valitud on **TPH (Table Per Hierarchy)**: kõik robotid on ühes tabelis `Robots` ja veerg `RobotType` (discriminator) määrab tüübi.
+
+```text
+Robots: Id (PK) | RobotType | Name | Energy | GroupId (FK → Groups.Id)
+        …01     | CleanerBot | Tolmu | 80    | Alfa
+        …02     | MinerBot   | Kopa  | 45    | Beeta
+```
+
+```csharp
+robot.HasDiscriminator<string>("RobotType")
+    .HasValue<CleanerBotRecord>(nameof(CleanerBot))
+    .HasValue<MinerBotRecord>(nameof(MinerBot))
+    ...;
+```
+
+**Põhjendus meie mudeli näitel:** seitsmel robotitüübil on samad salvestatavad väljad (ID, nimi, energia, rühm). Tüübid erinevad käitumise poolest (`PerformAction`, `CrazyAction`, liidesed), mitte andmete poolest. Seega:
+
+- TPH-is pole ühtegi `NULL`-iga eriveergu ega JOIN-i, ning kogu maailm loetakse ühe päringuga;
+- TPT annaks 7 tabelit, kus on ainult `Id`, ja iga laadimine vajaks JOIN-e;
+- TPC kopeeriks samad veerud 7 tabelisse ja üldpäring vajaks `UNION ALL`-i.
+
+Laadimisel loob EF `RobotType` järgi õige alamklassi (`MinerBotRecord` jne) ja `WorldMapper` + `RobotFactory` taastavad sellest õige domeeniklassi (`MinerBot`).
+
+Domeeniklasse EF otse ei kaardista: neil on konstruktoris kontroll, privaatsed setterid ja sündmused. Selle asemel on `RobotPlanet.Data/Entities` kaustas lihtne salvestusmudel (`RobotRecord`, `GroupRecord`, `WorldInfoRecord`).
+
+### Skeem (Fluent API)
+
+| Tabel | Veerud ja piirangud |
+|---|---|
+| `WorldInfo` | `Id` (alati 1, CHECK), `Version`, `SavedAtUtc`, `RowVersion` (rowversion) |
+| `Groups` | `Id` PK, `Name` nvarchar(200) UNIQUE |
+| `Robots` | `Id` PK, `RobotType` nvarchar(50), `Name` nvarchar(200), `Energy` CHECK 0..100, `GroupId` FK → `Groups` (`Restrict`) |
+
+### Salvestamine ühe tervikliku operatsioonina
+
+`EfWorldStorage.SaveAsync` kasutab ühte konteksti ja ühte tehingut:
+
+1. loeb `WorldInfo`, olemasolevad rühmad ja robotid (ChangeTracker hakkab neid jälgima);
+2. olemasolevad read uuendab, uued lisab, puuduvad kustutab;
+3. üks `SaveChangesAsync` + `CommitAsync`. Vea korral tehingut ei kinnitata ja andmebaas jääb endisesse seisu.
+
+Rühmakuuluvus salvestub välisvõtmena `Robots.GroupId`. Säilivad roboti ID, konkreetne tüüp, muutuvad väljad (energia, rühm) ja rühmad.
+
+**Samaaegsus:** `WorldInfo.RowVersion` on SQL Serveri `rowversion`. `EfWorldStorage` jätab meelde viimati loetud versiooni ja lisab selle `UPDATE`-i tingimusse. Kui teine rakenduse aken on vahepeal salvestanud, tuleb `DbUpdateConcurrencyException` ja kasutaja näeb teadet „laadi maailm uuesti”. Teise kasutaja töö ei kirjutata vaikselt üle.
+
+### Laadimine ja taastamine
+
+`WorldPersistenceService.LoadAsync` → `EfWorldStorage.LoadAsync` (päringud `AsNoTracking`-uga) → `WorldDto` → `WorldMapper.FromDto`:
+
+- õiged robotitüübid (TPH discriminator → `RobotFactory`);
+- iga tüübi oma `Repository<T>` hoidla (`RobotWorld.Restore`);
+- reaktsioonide seosed (sündmuste tellimused) luuakse uuesti `Repository<T>.Restore` sees. Sündmusi andmebaasi ei salvestata, sest need on käitumine, mitte andmed;
+- uus maailm kontrollitakse täielikult enne, kui senine välja vahetatakse.
+
+### LocalDB ja migratsioonide juhend
+
+1. **Eeldus:** SQL Server Express LocalDB (Visual Studio „.NET desktop development” töökoormus). Kontroll:
+   ```text
+   sqllocaldb info
+   sqllocaldb start MSSQLLocalDB
+   ```
+2. **Ühendus:** `RobotPlanet.WPF/appsettings.json` → `ConnectionStrings:RobotPlanetEfDb`. Sama väärtus on `RobotPlanet.Data/DesignTimeContextFactory.cs` failis, mida kasutab `dotnet-ef` tööriist.
+3. **Tööriist** (versioon on kirjas `.config/dotnet-tools.json` failis). Käivita lahenduse juurkaustas:
+   ```text
+   dotnet tool restore
+   ```
+4. **Migratsiooni loomine** (ainult siis, kui `RobotPlanet.Data/Migrations` kaust puudub või mudel muutus):
+   ```text
+   dotnet ef migrations add InitialCreate --project RobotPlanet.Data
+   ```
+   Ava loodud fail ja kontrolli `CreateTable`, `CreateIndex` ja `AddCheckConstraint` toiminguid. SQL-skripti saab vaadata enne rakendamist:
+   ```text
+   dotnet ef migrations script --project RobotPlanet.Data --output Database/EfSchema.sql
+   ```
+5. **Andmebaasi loomine/uuendamine:**
+   ```text
+   dotnet ef database update --project RobotPlanet.Data
+   dotnet ef migrations list --project RobotPlanet.Data
+   ```
+6. Käivita rakendus, vali „EF (EfWorldStorage)” ja vajuta „Salvesta maailm”.
+
+Skeemi uuendamine on teadlikult eraldi sammuna (mitte nupuvajutuse sees). Kui migratsioon on rakendamata, näitab rakendus vastavat veateadet ja senine maailm jääb alles.
+
+### SOLID-refaktoreerimine: enne ja pärast (SRP + DIP)
+
+**Enne (Vol.4)** tegi `MainViewModel.SaveWorldAsync` korraga mitut tööd: näitas dialoogi, teisendas domeeni DTO-ks (`WorldMapper`), kutsus salvestust ja uuendas ekraani. `LoadWorldAsync` tegi sama vastupidi:
+
+```csharp
+// MainViewModel (Vol.4)
+WorldDto dto = WorldMapper.ToDto(world);
+await option.Storage.SaveAsync(dto, path, timeout.Token);
+...
+WorldDto dto = await option.Storage.LoadAsync(path, timeout.Token);
+RobotWorld loadedWorld = WorldMapper.FromDto(dto);
+```
+
+ViewModel pidi muutuma nii ekraani muutumisel kui ka salvestamise sammude muutumisel.
+
+**Pärast (Vol.5)** korraldab salvestamise sammud rakendusteenus `WorldPersistenceService` (Core-projektis). ViewModel ainult kutsub seda ja näitab tulemust:
+
+```csharp
+// MainViewModel (Vol.5)
+WorldSaveResult saved = await persistenceService.SaveAsync(
+    world, option.Storage, path, timeout.Token);
+...
+RobotWorld loadedWorld = await persistenceService.LoadAsync(
+    option.Storage, path, timeout.Token);
+```
+
+| Osa | Mida teeb | Millal muutub |
+|---|---|---|
+| `MainViewModel` | dialoog, olekutekst, logi | muutub ekraani käitumine |
+| `WorldPersistenceService` | domeen ↔ DTO ↔ salvestus | muutuvad salvestamise sammud |
+| `EfWorldStorage` / `SqlWorldStorage` / ... | konkreetne salvestusviis | muutub andmebaas või failivorming |
+| `RobotWorld` | domeenireeglid | muutub domeenireegel |
+
+**DIP:** `WorldPersistenceService` ja ViewModel sõltuvad lepingust `IWorldStorage`, mitte EF-ist ega ADO.NET-ist. Konkreetne teostus valitakse ainult kokkupaneku kohas (`App.xaml.cs`). Teenus antakse ViewModelile konstruktori kaudu (DI).
+
+### DDD: reegel, entiteet, väärtusobjekt ja agregaat
+
+**Domeeni meetodiga kaitstud reegel – rühma mahutavus.** Tavalisse rühma mahub kuni 5 robotit (`RobotGroup.DefaultCapacity`), rühmal „Määramata” piirangut pole. Reeglit kontrollib agregaadi juur `RobotWorld`:
+
+```csharp
+public string MoveRobotToGroup(Robot robot, RobotGroup targetGroup)
+{
+    ...
+    EnsureGroupHasRoom(group);       // kõigepealt kontroll
+    return robot.ChangeGroup(group); // alles siis muudatus
+}
+```
+
+Sama kontroll on ka `Add` ja `Restore` meetodites. Seega kehtib reegel nii nupuvajutuse, failist/andmebaasist laadimise kui ka muu koodi korral. `Robot.ChangeGroup` on nüüd `internal`, et WPF-projekt ei saaks kontrollist mööda minna. Kuues robot täis rühma annab teate „Rühm … on täis (5 robotit).” ja maailm jääb muutmata.
+
+| DDD mõiste | Robot Planetis | Miks |
+|---|---|---|
+| **Entiteet** | `Robot` (ja `RobotGroup`) | identiteet on `Id`; energia ja rühm muutuvad, robot jääb samaks |
+| **Väärtusobjekt** | `EnergyLevel` (`readonly record struct`) | ID-d pole, võrdlus väärtuse järgi (`new EnergyLevel(40) == new EnergyLevel(40)`), muutumatu (`Spend`/`Charge` loovad uue väärtuse), reegel 0..100 on ühes kohas |
+| **Agregaat** | `RobotWorld` + tema rühmad + robotid | invariandid hõlmavad mitut objekti korraga (unikaalne ID, unikaalne rühma nimi, rühma mahutavus) |
+| **Agregaadi juur** | `RobotWorld` | ainus sissepääs muutmiseks: `Add`, `Restore`, `Remove`, `MoveRobotToGroup`, `AddGroup` |
+| **Rakendusteenus** | `WorldPersistenceService` | korraldab sammud: laadi → domeen → salvesta |
+| **Hoidla** | `IWorldStorage` teostused | loevad ja salvestavad kogu agregaadi korraga |
+
+Agregaadi piir on kogu maailm, sest rühma mahutavuse kontrolliks on vaja teada kõiki roboteid. Seepärast salvestatakse ja laaditakse maailm tervikuna.
+
+### Demonstratsiooni käik (Vol.5)
+
+1. `appsettings.json` → `Storage:Default = "EF"`, rakenda migratsioon (vt juhend), käivita rakendus.
+2. Lisa roboteid erinevatesse rühmadesse, käivita tegevusi (energia muutub), vii robot teise rühma.
+3. Proovi lisada kuues robot samasse rühma: kuvatakse viga ja robotit ei lisata.
+4. Salvesta „EF” valikuga. SQL Server Object Exploreris on `RobotPlanetEfDb.dbo.Robots` tabelis `RobotType` veerg.
+5. Sulge ja käivita rakendus uuesti, laadi „EF”: ID-d, tüübid, energia ja rühmad taastuvad. `CrazyAction` paneb sama tüübi robotid reageerima.
+6. Muuda `Storage:Default = "LocalDB"`: käivitamisel on valitud ADO.NET-teostus. Mõlemad töötavad sama lepingu kaudu.
+7. Samaaegsus: ava rakendus kaks korda, laadi mõlemas EF-maailm, salvesta esimeses ja siis teises. Teine aken saab konfliktiteate.
+
+Vol.5 lahenduse koostamisel kasutati abivahendina Claude'i (Anthropic); kood vaadati üle ja kontrolliti käsitsi.
 
 ## AI kasutamine
 
